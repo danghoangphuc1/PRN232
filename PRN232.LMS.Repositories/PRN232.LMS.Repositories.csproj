@@ -16,7 +16,5 @@
 	<ItemGroup>
 		<Folder Include="Entities\" />
 		<Folder Include="Data\" />
-		<Folder Include="Interfaces\" />
-		<Folder Include="Repositories\" />
 	</ItemGroup>
 </Project>

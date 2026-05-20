@@ -1,5 +1,4 @@
 using PRN232.LMS.Repositories.Entities;
-using System.Linq.Expressions;
 
 namespace PRN232.LMS.Repositories.Interfaces
 {
@@ -11,6 +10,8 @@ namespace PRN232.LMS.Repositories.Interfaces
             string? sort,
             int page,
             int size,
+            bool includeEnrollments = false,
+            bool includeCourse = false,
             CancellationToken cancellationToken = default);
         Task AddAsync(Student student, CancellationToken cancellationToken = default);
         Task SaveChangesAsync(CancellationToken cancellationToken = default);

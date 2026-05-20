@@ -8,10 +8,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.EntityFrameworkCore;
-using PRN232.LMS.Repositories.Data;
-using PRN232.LMS.Repositories.Entities;
-using PRN232.LMS.Repositories.Interfaces;
 
 namespace PRN232.LMS.Repositories.Repositories
 {
@@ -37,13 +33,29 @@ namespace PRN232.LMS.Repositories.Repositories
             return await q.FirstOrDefaultAsync(s => s.StudentId == id, cancellationToken);
         }
 
-        public async Task<(IEnumerable<Student> Items, int TotalItems)> GetPagedAsync(string? search, string? sort, int page, int size, CancellationToken cancellationToken = default)
+        public async Task<(IEnumerable<Student> Items, int TotalItems)> GetPagedAsync(
+            string? search,
+            string? sort,
+            int page,
+            int size,
+            bool includeEnrollments = false,
+            bool includeCourse = false,
+            CancellationToken cancellationToken = default)
         {
             var q = _db.Students.AsNoTracking().AsQueryable();
 
+            // includes
+            if (includeEnrollments)
+            {
+                q = includeCourse
+                    ? q.Include(s => s.Enrollments!).ThenInclude(e => e.Course)
+                    : q.Include(s => s.Enrollments!);
+            }
+
             if (!string.IsNullOrWhiteSpace(search))
             {
-                q = q.Where(s => s.FullName!.Contains(search) || s.Email!.Contains(search));
+                var kw = search.Trim();
+                q = q.Where(s => s.FullName!.Contains(kw) || s.Email!.Contains(kw));
             }
 
             // parse sort tokens
@@ -61,33 +73,29 @@ namespace PRN232.LMS.Repositories.Repositories
 
             if (!sortTokens.Any())
             {
-                // default
                 sortTokens.Add(("studentId", false));
             }
 
-            // If fullName sort requested, we will materialize and perform Vietnamese-style name sorting in-memory.
+            // If fullName sort requested, perform Vietnamese-style sorting in-memory (materialize)
             var hasFullNameSort = sortTokens.Any(st => st.Prop.Equals("fullName", StringComparison.OrdinalIgnoreCase));
 
             if (hasFullNameSort)
             {
-                // compute total via SQL, then materialize and sort in-memory
                 var total = await q.CountAsync(cancellationToken);
-                var list = await q.ToListAsync(cancellationToken); // materialize: tradeoff explained below
+                var list = await q.ToListAsync(cancellationToken); // materialize (includes already applied)
 
-                // reusable helper: split full name into components (FirstName = given name, MiddleName = middle, LastName = family name)
                 static (string FirstName, string MiddleName, string LastName) SplitVietnameseName(string? fullName)
                 {
                     if (string.IsNullOrWhiteSpace(fullName)) return (string.Empty, string.Empty, string.Empty);
                     var parts = fullName.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
                     if (parts.Length == 0) return (string.Empty, string.Empty, string.Empty);
-                    if (parts.Length == 1) return (parts[0], string.Empty, string.Empty); // Only one token -> treat as FirstName
+                    if (parts.Length == 1) return (parts[0], string.Empty, string.Empty);
                     var firstName = parts[^1]; // given name
                     var lastName = parts[0];   // family name
                     var middle = parts.Length > 2 ? string.Join(' ', parts.Skip(1).Take(parts.Length - 2)) : string.Empty;
                     return (firstName, middle, lastName);
                 }
 
-                // functions to get keys for ordering
                 static string KeyFirst(Student s) => SplitVietnameseName(s.FullName).FirstName;
                 static string KeyMiddle(Student s) => SplitVietnameseName(s.FullName).MiddleName;
                 static string KeyLast(Student s) => SplitVietnameseName(s.FullName).LastName;
@@ -138,7 +146,7 @@ namespace PRN232.LMS.Repositories.Repositories
             }
             else
             {
-                // Server-side ordering (EF Core) for other fields
+                // Server-side ordering for fields EF can translate
                 var first = true;
                 foreach (var (prop, descending) in sortTokens)
                 {
@@ -146,13 +154,9 @@ namespace PRN232.LMS.Repositories.Repositories
                         q = ApplyOrder(q, s => s.DateOfBirth, descending, first);
                     else if (prop.Equals("studentId", StringComparison.OrdinalIgnoreCase))
                         q = ApplyOrder(q, s => s.StudentId, descending, first);
-                    else
-                    {
-                        // unknown prop or fullName (shouldn't be here) - fallback to FullName server-side
-                        if (prop.Equals("fullName", StringComparison.OrdinalIgnoreCase))
-                            q = ApplyOrder(q, s => s.FullName!, descending, first);
-                    }
-
+                    else if (prop.Equals("fullName", StringComparison.OrdinalIgnoreCase))
+                        q = ApplyOrder(q, s => s.FullName!, descending, first);
+                    // unknown props ignored
                     first = false;
                 }
 
@@ -167,7 +171,6 @@ namespace PRN232.LMS.Repositories.Repositories
             if (first)
                 return descending ? source.OrderByDescending(keySelector) : source.OrderBy(keySelector);
 
-            // ThenBy requires IQueryable<T> typed as IOrderedQueryable<T>
             if (source is IOrderedQueryable<T> ordered)
                 return descending ? ordered.ThenByDescending(keySelector) : ordered.ThenBy(keySelector);
 
